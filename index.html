@@ -899,7 +899,8 @@ const sizePeriods = [
 const sizeModels = [
   {key:'proportional', label:'50 % del saldo en cada trade', color:blue},
   {key:'margin', label:'50 % para margen · NQ enteros', color:gold},
-  {key:'fixed', label:'Original · 1 NQ fijo', color:'#a7a7b8'}
+  {key:'fixed', label:'Original · 1 NQ fijo', color:'#a7a7b8'},
+  {key:'full', label:'100 % del saldo en cada trade', color:'#58ddbd'}
 ];
 let assumedMargin = sizeMarginReference;
 let sizePeriod = 'all';
@@ -926,7 +927,7 @@ function replaySize(trades, basis, margin){
   for(const trade of trades){
     const [id, direction, entered, closed, entry, exit, , reportedPnl] = trade;
     const before = balance;
-    const budget = Math.max(0, before) * sizeAllocation;
+    const budget = Math.max(0, before) * (basis === 'full' ? 1 : sizeAllocation);
     const nominal = Math.round(entry * pointValue * 100);
     const unit = basis === 'margin' ? marginCents : nominal;
     let qty = budget / unit;
@@ -956,7 +957,7 @@ function replaySize(trades, basis, margin){
     rows.push({
       id, direction, entered, closed, entry, qty, reportedPnl,
       before: before / 100, budget: budget / 100, unit: unit / 100,
-      allocated: (basis === 'proportional' ? budget : qty * unit) / 100, exposure: qty * nominal / 100, pnl: pnl / 100,
+      allocated: (basis === 'proportional' || basis === 'full' ? budget : qty * unit) / 100, exposure: qty * nominal / 100, pnl: pnl / 100,
       balance: balance / 100, dd: -dd / 100, commission: commission / 100, slip: slip / 100
     });
   }
@@ -981,9 +982,9 @@ function sizeModelLabel(model){
 function sizeOverview(model, count){
   const first = model.run.rows[0];
   return `<div class="panel size-result" style="--scenario:${model.color}">
-    <h2>Saldo final con el 50 % por trade</h2><div class="size-net">${sizeMoney(model.run.balance)}</div>
+    <h2>${model.label} · saldo final</h2><div class="size-net">${sizeMoney(model.run.balance)}</div>
     <p><b class="${model.run.net < 0 ? 'down' : 'up'}">${sizeMoney(model.run.net)} netos</b> · ${pct(100 * model.run.net / studyCapital)} de retorno · <b>${fmt(model.run.filled)} de ${fmt(count)} trades simulados</b></p>
-    <p>Empieza con ${usd(studyCapital)}. El primer trade toma ${usd(first.budget)} de exposición. Después de cada cierre, el 50 % se calcula sobre el nuevo saldo.</p>
+    <p>Primera exposición: ${usd(first.budget)}. Drawdown máximo entre cierres: ${pct(model.run.ddPct)}.</p>
   </div>`;
 }
 
@@ -1004,7 +1005,7 @@ function drawSize(models){
   const endTime = wallTime(to + ' 23:59');
   const quantityPlot = sizeMeasure === 'qty';
   const initial = sizeMeasure === 'balance' ? studyCapital : 0;
-  const curves = (sizeCompare ? models : models.slice(0, 1)).map(model => {
+  const curves = (sizeCompare ? models : models.filter(model => model.key === 'proportional' || model.key === 'full')).map(model => {
     const points = model.run.rows.map(row => [
       wallTime(quantityPlot ? row.entered : row.closed),
       row[sizeMeasure]
@@ -1157,7 +1158,7 @@ function renderSizeTrade(models, requestedId){
   sizeTradeId = reference.id;
   $('sizeTradeId').value = reference.id;
   const direction = reference.direction === 'Long' ? 'Long' : 'Short';
-  const auditRows = models.slice(0,2).map(model => {
+  const auditRows = models.filter(model => model.key !== 'fixed').map(model => {
     const row = model.run.rows.find(row => row.id === reference.id);
     return [
       sizeModelLabel(model), sizeMoney(row.before), sizeMoney(row.budget), sizeMoney(row.unit),
@@ -1166,7 +1167,7 @@ function renderSizeTrade(models, requestedId){
   });
   display.innerHTML = `<p class="chart-note">Trade #${reference.id} · ${direction} · ${esc(reference.entered)} CT · NQ a ${prices(reference.entry)}.
     El reporte original marcó ${sizeMoney(reference.reportedPnl)} netos con 1 NQ. Trades de la muestra del #${first.id} al #${last.id}.</p>
-    ${table(['Cálculo', 'Saldo antes', '50 % del saldo', 'Base por NQ', 'Equivalentes NQ', 'Importe utilizado', 'Exposición nominal', 'Comisión + deslizamiento', 'Neto', 'Saldo al cierre'], auditRows)}`;
+    ${table(['Cálculo', 'Saldo antes', 'Capital asignado', 'Base por NQ', 'Equivalentes NQ', 'Importe utilizado', 'Exposición nominal', 'Comisión + deslizamiento', 'Neto', 'Saldo al cierre'], auditRows)}`;
 }
 
 function changeSizeMargin(value){
@@ -1192,14 +1193,14 @@ function sizeView(){
     <button class="cta">Recalcular</button>
     <button type="button" onclick="changeSizeMargin(sizeMarginReference)">Usar referencia IBKR</button>
   </form>`;
-  const formula = `<p class="chart-note">El 50 % del saldo se divide por el valor nominal de un NQ (precio de entrada × $20). Esa fracción multiplica el P&amp;L neto y los costes del trade original. El resultado neto se redondea a centavos y se suma al saldo para calcular el siguiente tamaño.</p>`;
+  const formula = `<p class="chart-note">Cada escenario divide su asignación (50 % o 100 % del saldo antes del trade) por el valor nominal de un NQ (precio de entrada × $20). Esa fracción multiplica el P&amp;L neto y los costes del trade original. El resultado neto se redondea a centavos y se suma al saldo para calcular el siguiente tamaño.</p>`;
   if(models.some(model => !model.run)) return controls + marginControls + '<p class="notes">El margen introducido genera un saldo fuera de la precisión del cálculo. Ajusta el importe para volver a simular.</p>';
   if(!trades.length) return controls + '<p class="notes">La muestra seleccionada no contiene operaciones.</p>';
   const firstId = trades[0][0], lastId = trades.at(-1)[0];
   const options = [['balance','Capital'],['dd','Drawdown en USD'],['qty','Equivalentes NQ por entrada']].map(([key,label]) =>
     `<option value="${key}" ${sizeMeasure===key ? 'selected' : ''}>${label}</option>`).join('');
   return controls +
-    sizeOverview(models[0], trades.length) +
+    `<div class="grid">${sizeOverview(models[0], trades.length)}${sizeOverview(models[3], trades.length)}</div>` +
     `<section class="panel">
       <div class="section-head"><h2>Comportamiento de la cuenta</h2><label>Mostrar <select id="sizeMeasure">${options}</select></label></div>
       <label><input type="checkbox" id="sizeCompare" ${sizeCompare ? 'checked' : ''}> Comparar con 1 NQ fijo y con el cálculo por margen</label>
@@ -1259,9 +1260,9 @@ function bindSizeView(){
   renderSizeTrade(models, sizeTradeId ?? models[0].run.rows[0].id);
 }
 
-sections.push('M3 · Cuenta 50 %');
+sections.push('M3 · Cuenta 50 % y 100 %');
 titles.push('M3 con $100.000');
-intros.push('Simulación de M3 con $100.000 de arranque y el 50 % del saldo actualizado como exposición en cada trade.');
+intros.push('Dos cuentas simuladas arrancan con $100.000. Una asigna el 50 % de su saldo a cada trade de M3 y la otra el 100 %. Cada cuenta recalcula su exposición después del cierre anterior.');
 const anchors=['rendimiento','entrada','zonas','inputs','operaciones','datos','cuenta-m3'];
 function go(i,remember=true){
   if(i!==1)stopDemo();
