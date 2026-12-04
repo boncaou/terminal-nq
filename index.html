@@ -996,6 +996,34 @@ function sizeMarginSummary(margin, count){
   return `<p><b>${fmt(margin.run.filled)} de ${fmt(count)}</b> entradas alcanzaron para un NQ entero o más. ${marginNote}</p>`;
 }
 
+function sizeMethodology(models){
+  const examples = [models[0], models[3], models[1], models[2]];
+  const first = examples[0].run.rows[0];
+  const rows = examples.map(model => {
+    const row = model.run.rows[0];
+    return [sizeModelLabel(model), fmt(row.qty, 4), sizeMoney(row.exposure),
+      sizeMoney(row.pnl), sizeMoney(row.balance)];
+  });
+  const margin = models[1].run.rows[0];
+  return `<details id="sizeMethodology" ${$('sizeMethodology')?.open ? 'open' : ''}>
+    <summary>Metodología · cómo se calcula cada trade</summary>
+    <h3>Exposición del 50 % y del 100 %</h3>
+    <ol>
+      <li>Partimos de ${usd(studyCapital)} y recorremos las operaciones de M3 en orden. En cada entrada multiplicamos el saldo disponible por 0,5 o por 1.</li>
+      <li>Dividimos ese importe por el valor de un NQ (precio de entrada × ${usd(pointValue)}). El resultado es el tamaño teórico de la posición y puede incluir fracciones de un contrato.</li>
+      <li>Multiplicamos ese tamaño por la ganancia o pérdida neta del trade original. El reporte ya descuenta la comisión de ${usd(sizeCommission / 100)} por contrato de ida y vuelta y el deslizamiento correspondiente. Redondeamos el resultado a centavos y lo sumamos al saldo antes de calcular la siguiente entrada.</li>
+    </ol>
+    <h3>Margen para operar NQ enteros</h3>
+    <p>El margen es la garantía por contrato. Un movimiento de un punto en 1 NQ cambia el valor de la posición en ${usd(pointValue)}. Para este escenario dividimos el 50 % del saldo por el margen intradía elegido y redondeamos hacia abajo. Si el resultado es cero, se omite ese trade.</p>
+    <p>Con el margen seleccionado de <b>${sizeMoney(assumedMargin)}</b>, el saldo mínimo para abrir 1 NQ con esa regla es <b>${sizeMoney(assumedMargin / sizeAllocation)}</b>. En la primera entrada, los ${sizeMoney(margin.budget)} disponibles permiten ${fmt(margin.qty)} NQ.</p>
+    <p class="chart-note">El escenario original utiliza siempre 1 NQ. El escenario por margen aplica un importe constante durante la muestra. La referencia de margen guardada para la simulación es ${sizeMoney(sizeMarginReference)} (2/12/2026). La consulta del 3/12/2026 mostró $42.219,10 por NQ intradía, equivalente a $84.438,20 de saldo con el límite del 50 %. El bróker puede modificar ese requisito. <a href="${sizeMarginUrl}" target="_blank" rel="noopener noreferrer">Márgenes de IBKR</a> · <a href="${sizeContractUrl}" target="_blank" rel="noopener noreferrer">Contrato NQ de CME</a></p>
+    <h3>Primer trade de la muestra seleccionada</h3>
+    <p>Trade #${first.id} · ${esc(first.entered)} CT. A ${prices(first.entry)} puntos, 1 NQ representaba ${sizeMoney(first.unit)} de exposición. El resultado neto de ese contrato fue ${sizeMoney(first.reportedPnl)}.</p>
+    ${table(['Cálculo','Equivalentes NQ','Exposición','Resultado neto','Saldo al cierre'], rows)}
+    <p class="chart-note">Las curvas registran el saldo al cerrar cada operación. El drawdown compara cada cierre con el máximo de saldo alcanzado hasta ese momento. Las pruebas IS y OOS vuelven a empezar con ${usd(studyCapital)} en cada tramo.</p>
+  </details>`;
+}
+
 function drawSize(models){
   const area = $('sizePlot');
   const slider = $('sizeScrub');
@@ -1193,7 +1221,6 @@ function sizeView(){
     <button class="cta">Recalcular</button>
     <button type="button" onclick="changeSizeMargin(sizeMarginReference)">Usar referencia IBKR</button>
   </form>`;
-  const formula = `<p class="chart-note">Cada escenario divide su asignación (50 % o 100 % del saldo antes del trade) por el valor nominal de un NQ (precio de entrada × $20). Esa fracción multiplica el P&amp;L neto y los costes del trade original. El resultado neto se redondea a centavos y se suma al saldo para calcular el siguiente tamaño.</p>`;
   if(models.some(model => !model.run)) return controls + marginControls + '<p class="notes">El margen introducido genera un saldo fuera de la precisión del cálculo. Ajusta el importe para volver a simular.</p>';
   if(!trades.length) return controls + '<p class="notes">La muestra seleccionada no contiene operaciones.</p>';
   const firstId = trades[0][0], lastId = trades.at(-1)[0];
@@ -1201,7 +1228,7 @@ function sizeView(){
     `<option value="${key}" ${sizeMeasure===key ? 'selected' : ''}>${label}</option>`).join('');
   return controls +
     `<div class="grid">${sizeOverview(models[0], trades.length)}${sizeOverview(models[3], trades.length)}</div>` +
-    `<section class="panel">
+    sizeMethodology(models) + `<section class="panel">
       <div class="section-head"><h2>Comportamiento de la cuenta</h2><label>Mostrar <select id="sizeMeasure">${options}</select></label></div>
       <label><input type="checkbox" id="sizeCompare" ${sizeCompare ? 'checked' : ''}> Comparar con 1 NQ fijo y con el cálculo por margen</label>
       <div class="scroll compare-chart" id="sizePlot"></div>
@@ -1221,10 +1248,6 @@ function sizeView(){
       <form id="sizeTradeForm" class="controls"><label>Trade # <input id="sizeTradeId" type="number" min="${firstId}" max="${lastId}" step="1" required value="${firstId}"></label>
       <button>Ver trade</button><button type="button" id="sizeFirstSkip" ${models[1].run.filled===trades.length ? 'disabled' : ''}>Primera entrada omitida por margen</button></form>
       <div id="sizeTradeDetail"></div>
-    </details>
-    <details open><summary>Supuestos y fuentes</summary>${formula}
-      <p class="chart-note">La simulación usa tamaños fraccionarios teóricos y conserva los precios de entrada y salida del reporte M3. En el cálculo por margen se usan contratos enteros. Cuando el 50 % del saldo queda por debajo del margen por contrato, ese escenario omite la entrada.</p>
-      <p class="chart-note">Referencia de margen inicial intradía de ${sizeMoney(sizeMarginReference)} por NQ, consultada el 2/12/2026 y aplicada como constante a todo el histórico. <a href="${sizeMarginUrl}" target="_blank" rel="noopener noreferrer">Tabla de Interactive Brokers</a> · <a href="${sizeContractUrl}" target="_blank" rel="noopener noreferrer">Contrato NQ de CME Group</a></p>
     </details>`;
 }
 function bindSizeView(){
