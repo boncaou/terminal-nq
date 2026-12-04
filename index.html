@@ -25,8 +25,12 @@ small,.muted{line-height:1.5}.chart-note{font-size:13px;color:var(--dim);margin-
 .size-controls label{display:grid;gap:5px;color:var(--dim);font-size:13px}
 .size-controls input{width:150px}
 .size-result{border-top:3px solid var(--scenario);background:linear-gradient(130deg,#192733,var(--panel) 68%)}
-.size-result h2{color:var(--scenario);font-size:18px}
+.size-result h3{color:var(--scenario);font-size:18px}
 .size-result p{color:var(--dim);font-size:14px}
+.size-result #sizeMarginOptions{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+.size-result .size-controls{margin-top:0}
+.size-switches{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.size-switches button[aria-pressed=true]{color:var(--amber);background:#30271a;border-color:var(--amber)}
 .size-net{font:600 clamp(24px,3vw,36px)/1.28 Consolas,monospace;padding:4px 0}
 .size-net small{font-size:13px;font-weight:400}
 .size-label{display:inline-flex;align-items:center;gap:7px}
@@ -907,12 +911,13 @@ let assumedMargin = sizeMarginReference;
 let marginAllocation = halfExposure;
 let sizePeriod = 'all';
 let sizeMeasure = 'balance';
-let sizeComparison = 'exposure';
+let sizeComparison = 'both';
 const sizeComparisons = [
-  ['exposure', '50 % y 100 % de exposición', ['proportional', 'full']],
-  ['proportional', 'Solo 50 % de exposición', ['proportional']],
-  ['full', 'Solo 100 % de exposición', ['full']],
+  ['both', 'Ambas pruebas', ['proportional', 'margin']],
+  ['proportional', 'Solo exposición al 50 %', ['proportional']],
   ['margin', 'Solo NQ enteros por margen', ['margin']],
+  ['exposure', 'Exposición al 50 % y al 100 %', ['proportional', 'full']],
+  ['full', 'Solo exposición al 100 %', ['full']],
   ['all', 'Todos los escenarios', sizeModels.map(model => model.key)]
 ];
 let sizeTradeId = null;
@@ -994,21 +999,30 @@ function sizeMarginLabel(){
   return `${fmt(marginAllocation * 100)} % para margen · NQ enteros`;
 }
 
-function sizeOverview(model, count){
+function sizeOverview(model, count, marginControls = ''){
   const first = model.run.rows[0];
-  return `<div class="panel size-result" style="--scenario:${model.color}">
-    <h2>${model.label} · saldo final</h2><div class="size-net">${sizeMoney(model.run.balance)}</div>
-    <p><b class="${model.run.net < 0 ? 'down' : 'up'}">${sizeMoney(model.run.net)} netos</b> · ${pct(100 * model.run.net / studyCapital)} de retorno · <b>${fmt(model.run.filled)} de ${fmt(count)} trades simulados</b></p>
-    <p>Primera exposición: ${usd(first.budget)}. Drawdown máximo entre cierres: ${pct(model.run.ddPct)}.</p>
-  </div>`;
+  const isMargin = model.key === 'margin';
+  const allocation = model.key === 'full' ? 100 : 50;
+  const title = isMargin ? sizeMarginLabel() : `${allocation} % como exposición`;
+  const description = isMargin
+    ? 'El presupuesto de margen determina cuántos contratos enteros abre la simulación.'
+    : 'La simulación convierte ese porcentaje del saldo en una posición que admite fracciones de NQ.';
+  return `<article id="sizeScenario-${model.key}" class="panel size-result" style="--scenario:${model.color}">
+    <h3>${title}</h3>
+    <p>${description}</p>
+    <div class="size-net">${sizeMoney(model.run.balance)} <small>saldo final</small></div>
+    <p><b class="${model.run.net < 0 ? 'down' : 'up'}">${sizeMoney(model.run.net)} netos</b> · ${pct(100 * model.run.net / studyCapital)} de retorno · <b>${fmt(model.run.filled)} de ${fmt(count)} trades incluidos</b></p>
+    <p>Exposición en la primera entrada ${sizeMoney(first.exposure)}. Drawdown máximo entre cierres ${pct(model.run.ddPct)}.</p>
+    ${marginControls}
+  </article>`;
 }
 
-function sizeMarginSummary(margin, count){
+function sizeMarginSummary(margin){
   const skipped = margin.run.rows.find(row => row.qty === 0);
   const marginNote = skipped
     ? `Primera entrada omitida el ${skipped.entered.slice(0, 10)}. El saldo de ${usd(skipped.before)} deja ${sizeMoney(skipped.budget)} para el siguiente contrato.`
     : `El presupuesto alcanzó para al menos un contrato en cada entrada de la muestra.`;
-  return `<p><b>${fmt(margin.run.filled)} de ${fmt(count)}</b> entradas alcanzaron para un NQ entero o más. ${marginNote}</p>`;
+  return `<p>${marginNote}</p>`;
 }
 
 function sizeMethodology(models){
@@ -1234,8 +1248,7 @@ function sizeView(){
   const periodOptions = sizePeriods.map(([key,label]) => `<option value="${key}" ${key===sizePeriod ? 'selected' : ''}>${label}</option>`).join('');
   const controls = `<div class="size-controls"><label>Muestra <select id="sizePeriod">${periodOptions}</select></label></div>`;
   const marginOptions = marginAllocationOptions.map(share => `<option value="${share}" ${share === marginAllocation ? 'selected' : ''}>${fmt(share * 100)} %</option>`).join('');
-  const marginControls = `<section class="panel" id="sizeMarginOptions">
-    <h2>NQ enteros por margen</h2>
+  const marginControls = `<div id="sizeMarginOptions">
     <form id="sizeSettings" class="size-controls">
       <label>% del saldo para margen <select name="allocation">${marginOptions}</select></label>
       <label>Margen inicial por NQ (USD) <input name="margin" type="number" min=".01" step=".01" required value="${assumedMargin}"></label>
@@ -1243,25 +1256,31 @@ function sizeView(){
       <button type="button" id="sizeResetMargin">Usar referencia IBKR</button>
     </form>
     <p>Saldo mínimo para abrir 1 NQ con el porcentaje aplicado <b>${sizeMoney(assumedMargin / marginAllocation)}</b>. Con ${usd(studyCapital)} de saldo inicial caben <b>${fmt(Math.floor(studyCapital * marginAllocation / assumedMargin))} NQ</b> según ese margen.</p>
-    ${models[1].run && trades.length ? sizeMarginSummary(models[1], trades.length) : ''}
-  </section>`;
+    ${models[1].run && trades.length ? sizeMarginSummary(models[1]) : ''}
+  </div>`;
   if(models.some(model => !model.run)) return controls + marginControls + '<p class="notes">El margen introducido genera un saldo fuera de la precisión del cálculo. Ajusta el importe para volver a simular.</p>';
   if(!trades.length) return controls + '<p class="notes">La muestra seleccionada no contiene operaciones.</p>';
   const firstId = trades[0][0], lastId = trades.at(-1)[0];
   const options = [['balance','Capital'],['dd','Drawdown en USD'],['qty','Equivalentes NQ por entrada']].map(([key,label]) =>
     `<option value="${key}" ${sizeMeasure===key ? 'selected' : ''}>${label}</option>`).join('');
-  const comparisonOptions = sizeComparisons.map(([key,label]) =>
-    `<option value="${key}" ${sizeComparison === key ? 'selected' : ''}>${label}</option>`).join('');
-  return controls + marginControls +
-    `<div class="grid">${sizeOverview(models[0], trades.length)}${sizeOverview(models[3], trades.length)}</div>` +
-    sizeMethodology(models) + `<section class="panel">
+  const comparisonButtons = sizeComparisons.map(([key,label]) =>
+    `<button type="button" data-size-comparison="${key}" aria-controls="sizePlot" aria-pressed="${sizeComparison === key}">${label}</button>`).join('');
+  return controls + `<section aria-labelledby="sizeTestTitle">
+    <h2 id="sizeTestTitle">Comparar exposición y margen</h2>
+    <div class="grid">${sizeOverview(models[0], trades.length)}${sizeOverview(models[1], trades.length, marginControls)}</div>
+    </section>
+    <section class="panel">
       <div class="section-head"><h2>Comportamiento de la cuenta</h2><label>Mostrar <select id="sizeMeasure">${options}</select></label></div>
-      <label>Escenarios en la gráfica <select id="sizeComparison">${comparisonOptions}</select></label>
+      <div class="size-switches" id="sizeComparison" role="group" aria-label="Escenarios en la gráfica">${comparisonButtons}</div>
       <div class="scroll compare-chart" id="sizePlot"></div>
       <div class="size-legend" id="sizeLegend"></div>
       <label class="size-scrubber">Fecha <input id="sizeScrub" class="axis-slider" type="range" min="0" max="1000" value="1000" aria-label="Fecha del comparador"></label>
       <div class="size-readout num" id="sizeReadout"></div>
     </section>
+    <details><summary>Resultado con el 100 % como exposición</summary>
+      ${sizeOverview(models[3], trades.length)}
+    </details>
+    ${sizeMethodology(models)}
     <section class="panel"><div class="section-head"><h2>Métricas de M3</h2><small>USD · ${fmt(trades.length)} entradas registradas</small></div>
       ${sizeMetrics(models, trades.length)}
     </section>` +
@@ -1294,10 +1313,14 @@ function bindSizeView(){
     sizeMeasure = event.target.value;
     drawSize(models);
   };
-  $('sizeComparison').onchange = event => {
-    sizeComparison = event.target.value;
-    drawSize(models);
-  };
+  const comparisonButtons = $('sizeComparison').querySelectorAll('button');
+  for(const button of comparisonButtons){
+    button.onclick = () => {
+      sizeComparison = button.dataset.sizeComparison;
+      for(const option of comparisonButtons) option.setAttribute('aria-pressed', String(option === button));
+      drawSize(models);
+    };
+  }
   const tradeForm = $('sizeTradeForm');
   tradeForm.onsubmit = event => {
     event.preventDefault();
