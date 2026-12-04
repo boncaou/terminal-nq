@@ -886,7 +886,8 @@ function config(){
 
 
 const studyCapital = Number(D[3].settings['Initial Capital']);
-const sizeAllocation = 0.5;
+const halfExposure = 0.5;
+const marginAllocationOptions = [0.5, 1];
 const sizeMarginReference = 42448.04;
 const sizeMarginUrl = 'https://www.interactivebrokers.com/en/trading/margin-futures-fops.php?ex=us&hm=us&pm=0&rgt=0&rsk=1&rst=101004100808';
 const sizeContractUrl = 'https://www.cmegroup.com/markets/equities/nasdaq/e-mini-nasdaq-100.contractSpecs.html';
@@ -898,17 +899,25 @@ const sizePeriods = [
 ];
 const sizeModels = [
   {key:'proportional', label:'50 % del saldo en cada trade', color:blue},
-  {key:'margin', label:'50 % para margen · NQ enteros', color:gold},
+  {key:'margin', color:gold},
   {key:'fixed', label:'Original · 1 NQ fijo', color:'#a7a7b8'},
   {key:'full', label:'100 % del saldo en cada trade', color:'#58ddbd'}
 ];
 let assumedMargin = sizeMarginReference;
+let marginAllocation = halfExposure;
 let sizePeriod = 'all';
 let sizeMeasure = 'balance';
-let sizeCompare = false;
+let sizeComparison = 'exposure';
+const sizeComparisons = [
+  ['exposure', '50 % y 100 % de exposición', ['proportional', 'full']],
+  ['proportional', 'Solo 50 % de exposición', ['proportional']],
+  ['full', 'Solo 100 % de exposición', ['full']],
+  ['margin', 'Solo NQ enteros por margen', ['margin']],
+  ['all', 'Todos los escenarios', sizeModels.map(model => model.key)]
+];
 let sizeTradeId = null;
 
-function replaySize(trades, basis, margin){
+function replaySize(trades, basis, margin, marginShare = marginAllocation){
   const initial = Math.round(studyCapital * 100);
   const marginCents = Math.round(margin * 100);
   let balance = initial;
@@ -924,10 +933,11 @@ function replaySize(trades, basis, margin){
   let contracts = 0;
   let maxContracts = 0;
   const rows = [];
+  const allocation = {full: 1, proportional: halfExposure, margin: marginShare, fixed: 0}[basis];
   for(const trade of trades){
     const [id, direction, entered, closed, entry, exit, , reportedPnl] = trade;
     const before = balance;
-    const budget = Math.max(0, before) * (basis === 'full' ? 1 : sizeAllocation);
+    const budget = Math.max(0, before) * allocation;
     const nominal = Math.round(entry * pointValue * 100);
     const unit = basis === 'margin' ? marginCents : nominal;
     let qty = budget / unit;
@@ -976,7 +986,12 @@ function sizeMoney(value){
   return `${value < 0 ? '−' : ''}$${fmt(Math.abs(value), 2)}`;
 }
 function sizeModelLabel(model){
-  return `<span class="size-label"><span aria-hidden="true" style="background:${model.color}"></span>${model.label}</span>`;
+  const label = model.label ?? sizeMarginLabel();
+  return `<span class="size-label"><span aria-hidden="true" style="background:${model.color}"></span>${label}</span>`;
+}
+
+function sizeMarginLabel(){
+  return `${fmt(marginAllocation * 100)} % para margen · NQ enteros`;
 }
 
 function sizeOverview(model, count){
@@ -1014,8 +1029,8 @@ function sizeMethodology(models){
       <li>Multiplicamos ese tamaño por la ganancia o pérdida neta del trade original. El reporte ya descuenta la comisión de ${usd(sizeCommission / 100)} por contrato de ida y vuelta y el deslizamiento correspondiente. Redondeamos el resultado a centavos y lo sumamos al saldo antes de calcular la siguiente entrada.</li>
     </ol>
     <h3>Margen para operar NQ enteros</h3>
-    <p>El margen es la garantía por contrato. Un movimiento de un punto en 1 NQ cambia el valor de la posición en ${usd(pointValue)}. Para este escenario dividimos el 50 % del saldo por el margen intradía elegido y redondeamos hacia abajo. Si el resultado es cero, se omite ese trade.</p>
-    <p>Con el margen seleccionado de <b>${sizeMoney(assumedMargin)}</b>, el saldo mínimo para abrir 1 NQ con esa regla es <b>${sizeMoney(assumedMargin / sizeAllocation)}</b>. En la primera entrada, los ${sizeMoney(margin.budget)} disponibles permiten ${fmt(margin.qty)} NQ.</p>
+    <p>El margen es la garantía por contrato. Un movimiento de un punto en 1 NQ cambia el valor de la posición en ${usd(pointValue)}. Aplicamos al saldo el porcentaje elegido, dividimos el presupuesto por el margen intradía y redondeamos hacia abajo. Si el resultado es cero, se omite ese trade.</p>
+    <p>Con el margen seleccionado de <b>${sizeMoney(assumedMargin)}</b> y un límite del <b>${fmt(marginAllocation * 100)} %</b>, el saldo mínimo para abrir 1 NQ es <b>${sizeMoney(assumedMargin / marginAllocation)}</b>. En la primera entrada, los ${sizeMoney(margin.budget)} disponibles permiten ${fmt(margin.qty)} NQ.</p>
     <p class="chart-note">El escenario original utiliza siempre 1 NQ. El escenario por margen aplica un importe constante durante la muestra. La referencia de margen guardada para la simulación es ${sizeMoney(sizeMarginReference)} (2/12/2026). La consulta del 3/12/2026 mostró $42.219,10 por NQ intradía, equivalente a $84.438,20 de saldo con el límite del 50 %. El bróker puede modificar ese requisito. <a href="${sizeMarginUrl}" target="_blank" rel="noopener noreferrer">Márgenes de IBKR</a> · <a href="${sizeContractUrl}" target="_blank" rel="noopener noreferrer">Contrato NQ de CME</a></p>
     <h3>Primer trade de la muestra seleccionada</h3>
     <p>Trade #${first.id} · ${esc(first.entered)} CT. A ${prices(first.entry)} puntos, 1 NQ representaba ${sizeMoney(first.unit)} de exposición. El resultado neto de ese contrato fue ${sizeMoney(first.reportedPnl)}.</p>
@@ -1033,12 +1048,13 @@ function drawSize(models){
   const endTime = wallTime(to + ' 23:59');
   const quantityPlot = sizeMeasure === 'qty';
   const initial = sizeMeasure === 'balance' ? studyCapital : 0;
-  const curves = (sizeCompare ? models : models.filter(model => model.key === 'proportional' || model.key === 'full')).map(model => {
+  const [, , visibleModels] = sizeComparisons.find(([key]) => key === sizeComparison);
+  const curves = models.filter(model => visibleModels.includes(model.key)).map(model => {
     const points = model.run.rows.map(row => [
       wallTime(quantityPlot ? row.entered : row.closed),
       row[sizeMeasure]
     ]);
-    return {...model, points: [[start, initial], ...points]};
+    return {...model, label: model.label ?? sizeMarginLabel(), points: [[start, initial], ...points]};
   });
   const values = curves.flatMap(curve => curve.points.map(point => point[1]));
   const lowest = Math.min(...values);
@@ -1163,7 +1179,7 @@ function sizeSensitivity(trades){
     const run = replaySize(trades, 'margin', margin);
     return [
       `<button type="button" class="table-button" onclick="changeSizeMargin(${margin})">${sizeMoney(margin)}</button>${margin===assumedMargin ? ' <small>· activo</small>' : ''}`,
-      Math.floor(studyCapital * sizeAllocation * 100 / Math.round(margin * 100)),
+      Math.floor(studyCapital * marginAllocation * 100 / Math.round(margin * 100)),
       run ? fmt(run.filled) : '—', run ? fmt(run.maxContracts) : '—',
       run ? numColor(run.net) : '—', run ? run.profitFactor : '—', run ? pct(run.ddPct) : '—'
     ];
@@ -1198,16 +1214,17 @@ function renderSizeTrade(models, requestedId){
     ${table(['Cálculo', 'Saldo antes', 'Capital asignado', 'Base por NQ', 'Equivalentes NQ', 'Importe utilizado', 'Exposición nominal', 'Comisión + deslizamiento', 'Neto', 'Saldo al cierre'], auditRows)}`;
 }
 
-function changeSizeMargin(value){
+function changeSizeMargin(value, share = marginAllocation){
   const cents = Math.round(value * 100);
-  if(!Number.isSafeInteger(cents) || cents <= 0) return;
+  if(!Number.isSafeInteger(cents) || cents <= 0 || !marginAllocationOptions.includes(share)) return;
   const field = $('sizeSettings')?.elements.margin;
-  if(sizePeriods.some(([period]) => !replaySize(getTrades(3, period, 'Todos'), 'margin', cents / 100))){
+  if(sizePeriods.some(([period]) => !replaySize(getTrades(3, period, 'Todos'), 'margin', cents / 100, share))){
     field.setCustomValidity('El margen ingresado genera tamaños fuera del rango de la simulación.');
     field.reportValidity();
     return;
   }
   assumedMargin = cents / 100;
+  marginAllocation = share;
   render();
 }
 
@@ -1216,30 +1233,35 @@ function sizeView(){
   const models = sizeRuns(trades);
   const periodOptions = sizePeriods.map(([key,label]) => `<option value="${key}" ${key===sizePeriod ? 'selected' : ''}>${label}</option>`).join('');
   const controls = `<div class="size-controls"><label>Muestra <select id="sizePeriod">${periodOptions}</select></label></div>`;
-  const marginControls = `<form id="sizeSettings" class="size-controls">
-    <label>Margen inicial por NQ (USD) <input name="margin" type="number" min=".01" step=".01" required value="${assumedMargin}"></label>
-    <button class="cta">Recalcular</button>
-    <button type="button" onclick="changeSizeMargin(sizeMarginReference)">Usar referencia IBKR</button>
-  </form>`;
+  const marginOptions = marginAllocationOptions.map(share => `<option value="${share}" ${share === marginAllocation ? 'selected' : ''}>${fmt(share * 100)} %</option>`).join('');
+  const marginControls = `<section class="panel" id="sizeMarginOptions">
+    <h2>NQ enteros por margen</h2>
+    <form id="sizeSettings" class="size-controls">
+      <label>% del saldo para margen <select name="allocation">${marginOptions}</select></label>
+      <label>Margen inicial por NQ (USD) <input name="margin" type="number" min=".01" step=".01" required value="${assumedMargin}"></label>
+      <button class="cta">Recalcular</button>
+      <button type="button" id="sizeResetMargin">Usar referencia IBKR</button>
+    </form>
+    <p>Saldo mínimo para abrir 1 NQ con el porcentaje aplicado <b>${sizeMoney(assumedMargin / marginAllocation)}</b>. Con ${usd(studyCapital)} de saldo inicial caben <b>${fmt(Math.floor(studyCapital * marginAllocation / assumedMargin))} NQ</b> según ese margen.</p>
+    ${models[1].run && trades.length ? sizeMarginSummary(models[1], trades.length) : ''}
+  </section>`;
   if(models.some(model => !model.run)) return controls + marginControls + '<p class="notes">El margen introducido genera un saldo fuera de la precisión del cálculo. Ajusta el importe para volver a simular.</p>';
   if(!trades.length) return controls + '<p class="notes">La muestra seleccionada no contiene operaciones.</p>';
   const firstId = trades[0][0], lastId = trades.at(-1)[0];
   const options = [['balance','Capital'],['dd','Drawdown en USD'],['qty','Equivalentes NQ por entrada']].map(([key,label]) =>
     `<option value="${key}" ${sizeMeasure===key ? 'selected' : ''}>${label}</option>`).join('');
-  return controls +
+  const comparisonOptions = sizeComparisons.map(([key,label]) =>
+    `<option value="${key}" ${sizeComparison === key ? 'selected' : ''}>${label}</option>`).join('');
+  return controls + marginControls +
     `<div class="grid">${sizeOverview(models[0], trades.length)}${sizeOverview(models[3], trades.length)}</div>` +
     sizeMethodology(models) + `<section class="panel">
       <div class="section-head"><h2>Comportamiento de la cuenta</h2><label>Mostrar <select id="sizeMeasure">${options}</select></label></div>
-      <label><input type="checkbox" id="sizeCompare" ${sizeCompare ? 'checked' : ''}> Comparar con 1 NQ fijo y con el cálculo por margen</label>
+      <label>Escenarios en la gráfica <select id="sizeComparison">${comparisonOptions}</select></label>
       <div class="scroll compare-chart" id="sizePlot"></div>
       <div class="size-legend" id="sizeLegend"></div>
       <label class="size-scrubber">Fecha <input id="sizeScrub" class="axis-slider" type="range" min="0" max="1000" value="1000" aria-label="Fecha del comparador"></label>
       <div class="size-readout num" id="sizeReadout"></div>
     </section>
-    <details id="sizeMarginOptions" ${$('sizeMarginOptions')?.open ? 'open' : ''}>
-      <summary>Escenario alternativo con 50 % para margen y NQ enteros</summary>
-      ${marginControls}${sizeMarginSummary(models[1], trades.length)}
-    </details>
     <section class="panel"><div class="section-head"><h2>Métricas de M3</h2><small>USD · ${fmt(trades.length)} entradas registradas</small></div>
       ${sizeMetrics(models, trades.length)}
     </section>` +
@@ -1254,9 +1276,12 @@ function bindSizeView(){
   const settings = $('sizeSettings');
   if(settings) settings.onsubmit = event => {
     event.preventDefault();
-    changeSizeMargin(settings.elements.margin.valueAsNumber);
+    changeSizeMargin(settings.elements.margin.valueAsNumber, Number(settings.elements.allocation.value));
   };
-  if(settings) settings.elements.margin.oninput = event => event.target.setCustomValidity('');
+  if(settings){
+    settings.oninput = () => settings.elements.margin.setCustomValidity('');
+    $('sizeResetMargin').onclick = () => changeSizeMargin(sizeMarginReference, Number(settings.elements.allocation.value));
+  }
   $('sizePeriod').onchange = event => {
     sizePeriod = event.target.value;
     sizeTradeId = null;
@@ -1269,8 +1294,8 @@ function bindSizeView(){
     sizeMeasure = event.target.value;
     drawSize(models);
   };
-  $('sizeCompare').onchange = event => {
-    sizeCompare = event.target.checked;
+  $('sizeComparison').onchange = event => {
+    sizeComparison = event.target.value;
     drawSize(models);
   };
   const tradeForm = $('sizeTradeForm');
